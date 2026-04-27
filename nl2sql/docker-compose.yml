@@ -1,0 +1,92 @@
+version: "3.9"
+
+# ╔════════════════════════════════════════════════════════════════╗
+# ║   NL2SQL — AI Query Assistant                                  ║
+# ║   Services: ollama (LLM) + app (Streamlit)                     ║
+# ╚════════════════════════════════════════════════════════════════╝
+
+services:
+
+  # ── Ollama LLM Server ────────────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: nl2sql-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"          # Ollama API
+    volumes:
+      - ollama_models:/root/.ollama   # Persist downloaded models
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+    # GPU support (uncomment if you have NVIDIA GPU)
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+
+  # ── Model Puller (runs once, pulls llama3.2) ─────────────────────
+  model-puller:
+    image: ollama/ollama:latest
+    container_name: nl2sql-model-puller
+    depends_on:
+      ollama:
+        condition: service_healthy
+    volumes:
+      - ollama_models:/root/.ollama
+    entrypoint: >
+      sh -c "
+        echo '📥 Pulling llama3.2 model (this may take several minutes on first run)...' &&
+        ollama pull llama3.2 --host http://ollama:11434 &&
+        echo '✅ Model ready!'
+      "
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    restart: "no"   # Run once
+
+  # ── Streamlit Application ────────────────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nl2sql-app
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    volumes:
+      - app_data:/app/data          # Persist SQLite DB & scheduler jobs
+    environment:
+      # Ollama connection
+      - OLLAMA_HOST=http://ollama:11434
+      # Database
+      - DB_PATH=/app/data/retail.db
+      - JOBS_DB=/app/data/jobs.db
+      # Email (SMTP) — fill in .env file or set here
+      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+    depends_on:
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  ollama_models:    # Stores Ollama models (~2-4 GB for llama3.2)
+  app_data:         # SQLite databases
+
+networks:
+  default:
+    name: nl2sql-network
